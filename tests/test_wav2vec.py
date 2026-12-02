@@ -10,8 +10,7 @@ import numpy as np
 import soundfile as sf
 
 from gita.caracteristicas import cargar_pkl, limpiar_nan
-from gita.audio.caracterizacion.wav2vec import (cargar_modelo, embeddings_senal,
-                                               extraer_embeddings, media_temporal)
+from gita.audio.caracterizacion.wav2vec import cargar_modelo, embeddings_senal, extraer_embeddings
 
 
 def _config():
@@ -172,32 +171,15 @@ def test_pooling_invalido(carpeta_audios, modelo):
         extraer_embeddings(carpeta_audios, modelo, pooling="max", verbose=False)
 
 
-# --- media_temporal -----------------------------------------------------------
-
-def test_media_temporal_formas():
-    emb = np.random.default_rng(0).standard_normal((13, 49, 768)).astype(np.float32)
-    assert media_temporal(emb).shape == (13, 1, 768)
-    assert media_temporal(emb, keepdims=False).shape == (13, 768)
-    assert media_temporal(emb[-1]).shape == (1, 768)
-    assert media_temporal(emb).dtype == np.float32
-
-
-def test_media_temporal_igual_a_la_tesis(modelo):
+def test_media_igual_a_la_tesis(carpeta_audios, modelo):
     # Tesis: torch.stack([h.mean(dim=1).squeeze(0) for h in hidden_states]) -> (13, 768)
-    x = _ruido(1.0)
-    entradas = modelo["extractor"](x.astype(np.float32), sampling_rate=16000, return_tensors="pt")
+    r = extraer_embeddings(carpeta_audios, modelo, verbose=False)
+    ruta = r["embeddings"]["capa_0"]["ruta"][0]
+    senal, fs = sf.read(ruta)
+    entradas = modelo["extractor"](senal.astype(np.float32), sampling_rate=16000, return_tensors="pt")
     with torch.no_grad():
         ocultas = modelo["modelo"](**entradas, output_hidden_states=True).hidden_states
     tesis = torch.stack([h.mean(dim=1).squeeze(0) for h in ocultas]).numpy()
-
-    emb = embeddings_senal(x, 16000, modelo)
-    np.testing.assert_allclose(media_temporal(emb)[:, 0, :], tesis, atol=1e-6)
-    # también directamente sobre el tensor (1, n_frames, dim) de una capa
-    np.testing.assert_allclose(media_temporal(ocultas[0][0]), tesis[[0]], atol=1e-6)
-
-
-def test_media_temporal_errores():
-    with pytest.raises(ValueError, match="forma"):
-        media_temporal(np.zeros(5))
-    with pytest.raises(ValueError, match="frames"):
-        media_temporal(np.zeros((13, 0, 768)))
+    for i in range(3):
+        fila = r["embeddings"][f"capa_{i}"].filter(like="emb_").to_numpy()[0]
+        np.testing.assert_allclose(fila, tesis[i], atol=1e-6)
