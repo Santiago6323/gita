@@ -7,9 +7,18 @@ haga después con los embeddings (MLP, GMM, ...) va en otro módulo.
 Dependencias opcionales: pip install "gita-lab[wav2vec]"  (torch, transformers)
 """
 
-import numpy as np
+import time
+from pathlib import Path
 
+import numpy as np
+import pandas as pd
+import soundfile as sf
+
+from ...caracteristicas import guardar_pkl
+from ...datos import listar_archivos
 from ..preprocesamiento import a_mono, remuestrear
+
+POOLINGS = ("media", None)
 
 
 def _importar_dependencias():
@@ -146,3 +155,128 @@ def embeddings_senal(senal, fs, modelo, capas=None):
     emb = torch.stack([ocultas[i][0] for i in indices])  # (n_pedidas, n_frames, dim)
     emb = emb.float().cpu().numpy()
     return emb[0] if isinstance(capas, (int, np.integer)) else emb
+
+
+def _nombre_corto(nombre):
+    """Nombre del modelo sin organización ni carpetas: "facebook/wav2vec2-base" -> "wav2vec2-base"."""
+    return Path(str(nombre).rstrip("/\\")).name
+
+
+def extraer_embeddings(entrada, modelo, capas=None, pooling="media", carpeta_salida=None,
+                       verbose=True):
+    """Extrae embeddings de varios audios con un modelo autosupervisado congelado.
+
+    Aplica :func:`embeddings_senal` a cada audio. Un audio que falla (archivo
+    dañado, demasiado corto, sin memoria en la GPU...) no detiene la
+    extracción: queda registrado en ``fallidos``.
+
+    Parameters
+    ----------
+    entrada : carpeta, archivo o lista de rutas
+        Carpeta de audios (.wav, incluye subcarpetas) o lista de rutas (p. ej.
+        ``seleccionar_datos(...)["seleccionados"]``).
+    modelo : dict o str
+        Lo que devuelve :func:`cargar_modelo`, o el nombre del modelo (se carga
+        con :func:`cargar_modelo` en el dispositivo por defecto).
+    capas : None, int o lista de int
+        Capas a extraer (ver :func:`embeddings_senal`). None: todas.
+    pooling : {"media", None}
+        ``"media"``: un vector por audio (promedio de los frames en el tiempo).
+        ``None``: un vector por frame (~50 por segundo); ocupa mucha memoria
+        con muchas capas y audios largos.
+    carpeta_salida : str o Path, opcional
+        Si se da, guarda ``<modelo>_estaticas.pkl`` (``pooling="media"``) o
+        ``<modelo>_dinamicas.pkl`` (``pooling=None``) con el dict de
+        DataFrames, y ``errores_<modelo>.csv`` si hubo fallos.
+    verbose : bool
+        Barra de progreso y resumen.
+
+    Returns
+    -------
+    dict
+        ``"embeddings"``: {``"capa_<i>"``: DataFrame} con columnas ``id``
+        (nombre del archivo sin extensión), ``ruta``, ``frame`` (solo con
+        ``pooling=None``) y ``emb_0`` ... ``emb_<dim-1>``. Con
+        ``pooling="media"`` un audio fallido queda como fila de NaN (se
+        quita con ``limpiar_nan``); con ``pooling=None`` no aporta frames.
+        ``"fallidos"``: lista de dicts ``{"ruta", "error"}``.
+        ``"tiempo_s"``: duración de la extracción (s), sin contar la carga
+        del modelo.
+        ``"modelo"``, ``"capas"``, ``"pooling"``: lo usado.
+    """
+    if pooling not in POOLINGS:
+        raise ValueError(f"pooling debe ser uno de {POOLINGS}.")
+    torch, _ = _importar_dependencias()
+    from tqdm.auto import tqdm   # dependencia de transformers
+
+    if isinstance(modelo, (str, Path)):
+        modelo = cargar_modelo(str(modelo))
+    indices = _indices_capas(capas, modelo["n_capas"])
+    rutas = [str(Path(r).resolve()) for r in listar_archivos(entrada, extensiones=(".wav",))]
+    if not rutas:
+        raise ValueError(f"No hay archivos .wav en {entrada}")
+
+    columnas = [f"emb_{j}" for j in range(modelo["dim"])]
+    vectores = {i: [] for i in indices}          # por capa: arrays (n_frames o 1, dim)
+    meta = []                                    # (id, ruta, n_filas) por audio
+    fallidos = []
+
+    inicio = time.time()
+    for ruta in tqdm(rutas, desc="Extrayendo embeddings", disable=not verbose):
+        try:
+            senal, fs = sf.read(ruta)
+            emb = embeddings_senal(senal, fs, modelo, capas=indices)   # (n_capas, n_frames, dim)
+        except Exception as e:   # un audio malo no detiene la extracción
+            fallidos.append({"ruta": ruta, "error": f"{type(e).__name__}: {e}"})
+            if modelo["dispositivo"].type == "cuda":
+                torch.cuda.empty_cache()
+            if pooling == "media":
+                for i in indices:
+                    vectores[i].append(np.full((1, modelo["dim"]), np.nan, dtype=np.float32))
+                meta.append((Path(ruta).stem, ruta, 1))
+            continue
+
+        if pooling == "media":
+            emb = emb.mean(axis=1, keepdims=True)                     # (n_capas, 1, dim)
+        for k, i in enumerate(indices):
+            vectores[i].append(emb[k])
+        meta.append((Path(ruta).stem, ruta, emb.shape[1]))
+    tiempo = time.time() - inicio
+
+    ids = np.repeat([m[0] for m in meta], [m[2] for m in meta]) if meta else []
+    rutas_filas = np.repeat([m[1] for m in meta], [m[2] for m in meta]) if meta else []
+    embeddings = {}
+    for i in indices:
+        datos = np.concatenate(vectores[i]) if vectores[i] else np.empty((0, modelo["dim"]), np.float32)
+        df = pd.DataFrame(datos, columns=columnas)
+        df.insert(0, "id", ids)
+        df.insert(1, "ruta", rutas_filas)
+        if pooling is None:
+            df.insert(2, "frame", np.concatenate([np.arange(m[2]) for m in meta]) if meta else [])
+        embeddings[f"capa_{i}"] = df
+        vectores[i] = None   # libera memoria a medida que se arma cada DataFrame
+
+    if verbose:
+        n = len(rutas)
+        print(f"{n - len(fallidos)}/{n} audios en {tiempo / 60:.1f} min ({tiempo / n:.2f} s/audio)")
+        for f in fallidos:
+            print(f"  falló {f['ruta']}: {f['error']}")
+
+    if carpeta_salida is not None:
+        carpeta = Path(carpeta_salida)
+        corto = _nombre_corto(modelo["nombre"])
+        tipo = "estaticas" if pooling == "media" else "dinamicas"
+        pkl = guardar_pkl(embeddings, carpeta / f"{corto}_{tipo}.pkl")
+        if fallidos:
+            pd.DataFrame(fallidos).to_csv(carpeta / f"errores_{corto}.csv", index=False)
+        if verbose:
+            print(f"Guardado: {pkl.resolve()}")
+
+    return {
+        "embeddings": embeddings,
+        "fallidos": fallidos,
+        "tiempo_s": tiempo,
+        "modelo": modelo["nombre"],
+        "capas": indices,
+        "pooling": pooling,
+    }

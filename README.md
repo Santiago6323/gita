@@ -315,7 +315,7 @@ WavLM...) congelados, independiente del clasificador que se use después. Depend
 `pip install "gita-lab[wav2vec]"` (`torch`, `transformers`).
 
 ```python
-from gita.audio.caracterizacion.wav2vec import cargar_modelo, embeddings_senal
+from gita.audio.caracterizacion.wav2vec import cargar_modelo, embeddings_senal, extraer_embeddings
 
 m = cargar_modelo("facebook/wav2vec2-base-10k-voxpopuli-ft-en")   # GPU si hay
 m["n_capas"], m["dim"], m["fs"]                                     # (13, 768, 16000)
@@ -324,12 +324,19 @@ import soundfile as sf
 senal, fs = sf.read("audio.wav")
 emb = embeddings_senal(senal, fs, m)            # (13, n_frames, 768), ~50 frames/s
 emb12 = embeddings_senal(senal, fs, m, capas=-1)  # (n_frames, 768), última capa
+
+# Varios audios (carpeta o lista de rutas): un DataFrame por capa
+r = extraer_embeddings("audios_16k/", m)                       # media en el tiempo, todas las capas
+r["embeddings"]["capa_12"]                                     # id, ruta, emb_0 ... emb_767
+r = extraer_embeddings("audios_16k/", m, capas=-1, pooling=None,
+                       carpeta_salida="caracteristicas")       # frames: id, ruta, frame, emb_*
 ```
 
 | Función | Qué hace |
 |---|---|
 | `cargar_modelo(nombre, dispositivo=None)` | Carga desde Hugging Face o una carpeta local el backbone (`AutoModel`; de un checkpoint afinado para ASR descarta la cabeza CTC) y su `AutoFeatureExtractor`, en modo eval y sin gradientes. Devuelve `{"modelo", "extractor", "dispositivo", "nombre", "n_capas", "dim", "fs"}`; `n_capas` = 1 + capas Transformer |
 | `embeddings_senal(senal, fs, modelo, capas=None)` | Una señal en memoria → embeddings por frame. Convierte a mono y remuestrea a `modelo["fs"]` (la normalización la hace el extractor); una sola pasada calcula todas las capas. `capas`: None (todas), int (admite -1) o lista. Devuelve `float32` `(n_capas_pedidas, n_frames, dim)`, o `(n_frames, dim)` con un int |
+| `extraer_embeddings(entrada, modelo, capas=None, pooling="media", carpeta_salida=None)` | `embeddings_senal` sobre una carpeta o lista de rutas (`modelo` puede ser el dict o el nombre). Devuelve `{"embeddings": {"capa_<i>": DataFrame}, "fallidos", "tiempo_s", "modelo", "capas", "pooling"}`. `pooling="media"`: una fila por audio (`id`, `ruta`, `emb_*`); `None`: una por frame (`id`, `ruta`, `frame`, `emb_*`). Un audio que falla no detiene la extracción: fila de NaN (media) o sin frames, y su error en `fallidos`. Con `carpeta_salida` guarda `<modelo>_estaticas.pkl` / `<modelo>_dinamicas.pkl` y `errores_<modelo>.csv` |
 
 > Las pruebas de este módulo se saltan si no hay `torch` (el CI no lo instala).
 

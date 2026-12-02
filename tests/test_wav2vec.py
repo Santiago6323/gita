@@ -7,7 +7,10 @@ transformers = pytest.importorskip("transformers")
 
 import numpy as np
 
-from gita.audio.caracterizacion.wav2vec import cargar_modelo, embeddings_senal
+import soundfile as sf
+
+from gita.caracteristicas import cargar_pkl, limpiar_nan
+from gita.audio.caracterizacion.wav2vec import cargar_modelo, embeddings_senal, extraer_embeddings
 
 
 def _config():
@@ -99,3 +102,70 @@ def test_senal_vacia_o_muy_corta(modelo):
         embeddings_senal(np.array([]), 16000, modelo)
     with pytest.raises(ValueError, match="corta"):
         embeddings_senal(np.zeros(5), 16000, modelo)
+
+
+# --- extraer_embeddings -------------------------------------------------------
+
+@pytest.fixture
+def carpeta_audios(tmp_path):
+    carpeta = tmp_path / "audios"
+    (carpeta / "AD").mkdir(parents=True)
+    (carpeta / "CTR").mkdir()
+    sf.write(carpeta / "AD" / "s01.wav", _ruido(1.0, semilla=1), 16000)
+    sf.write(carpeta / "CTR" / "s02.wav", _ruido(0.5, fs=8000, canales=2, semilla=2), 8000)
+    return carpeta
+
+
+def _frames(segundos):
+    n = int(segundos * 16000)
+    return ((n - 10) // 5 + 1 - 3) // 2 + 1
+
+
+def test_extraer_media_por_capa(carpeta_audios, modelo):
+    r = extraer_embeddings(carpeta_audios, modelo, verbose=False)
+    assert set(r["embeddings"]) == {"capa_0", "capa_1", "capa_2"}
+    df = r["embeddings"]["capa_2"]
+    assert list(df.columns[:2]) == ["id", "ruta"] and df.shape == (2, 2 + 16)
+    assert df["id"].tolist() == ["s01", "s02"]
+    assert r["fallidos"] == [] and r["pooling"] == "media" and r["tiempo_s"] > 0
+    # la media coincide con promediar embeddings_senal a mano
+    senal, fs = sf.read(df["ruta"][0])
+    esperado = embeddings_senal(senal, fs, modelo, capas=2).mean(axis=0)
+    np.testing.assert_allclose(df.iloc[0, 2:].to_numpy(dtype=float), esperado, atol=1e-6)
+
+
+def test_extraer_frames_y_capas(carpeta_audios, modelo):
+    r = extraer_embeddings(carpeta_audios, modelo, capas=[-1], pooling=None, verbose=False)
+    assert list(r["embeddings"]) == ["capa_2"] and r["capas"] == [2]
+    df = r["embeddings"]["capa_2"]
+    assert list(df.columns[:3]) == ["id", "ruta", "frame"]
+    assert (df["id"] == "s01").sum() == _frames(1.0)
+    assert (df["id"] == "s02").sum() == _frames(0.5)
+    assert df.loc[df["id"] == "s02", "frame"].tolist() == list(range(_frames(0.5)))
+
+
+def test_audio_danado_no_detiene(carpeta_audios, modelo):
+    (carpeta_audios / "CTR" / "roto.wav").write_text("no es audio")
+    r = extraer_embeddings(carpeta_audios, modelo, capas=0, verbose=False)
+    assert len(r["fallidos"]) == 1 and r["fallidos"][0]["ruta"].endswith("roto.wav")
+    df = r["embeddings"]["capa_0"]
+    assert len(df) == 3 and df.loc[df["id"] == "roto"].iloc[:, 2:].isna().all(axis=None)
+    limpio = limpiar_nan(df, estrategia="eliminar", verbose=False)
+    assert limpio["caracteristicas"]["id"].tolist() == ["s01", "s02"]
+
+    r = extraer_embeddings(carpeta_audios, modelo, capas=0, pooling=None, verbose=False)
+    assert "roto" not in set(r["embeddings"]["capa_0"]["id"])
+
+
+def test_lista_y_guardado(carpeta_audios, modelo_local, tmp_path):
+    rutas = [carpeta_audios / "AD" / "s01.wav"]
+    salida = tmp_path / "salida"
+    r = extraer_embeddings(rutas, str(modelo_local), capas=[0, 1], carpeta_salida=salida, verbose=False)
+    guardado = cargar_pkl(salida / f"{modelo_local.name}_estaticas.pkl")
+    assert set(guardado) == {"capa_0", "capa_1"}
+    assert guardado["capa_1"].equals(r["embeddings"]["capa_1"])
+
+
+def test_pooling_invalido(carpeta_audios, modelo):
+    with pytest.raises(ValueError, match="pooling"):
+        extraer_embeddings(carpeta_audios, modelo, pooling="max", verbose=False)
