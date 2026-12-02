@@ -157,6 +157,46 @@ def embeddings_senal(senal, fs, modelo, capas=None):
     return emb[0] if isinstance(capas, (int, np.integer)) else emb
 
 
+def media_temporal(emb, keepdims=True):
+    """Promedia los embeddings en el tiempo (sobre los frames), capa por capa.
+
+    Es el pooling de la tesis (``h.mean(dim=1)`` sobre cada capa): una
+    secuencia de frames pasa a ser un solo vector por capa.
+
+    Parameters
+    ----------
+    emb : array (n_capas, n_frames, dim) o (n_frames, dim)
+        Lo que devuelve :func:`embeddings_senal`. También acepta un tensor de
+        torch.
+    keepdims : bool
+        True: conserva el eje de los frames con tamaño 1,
+        ``(13, n_frames, 768) -> (13, 1, 768)``. False: lo elimina,
+        ``-> (13, 768)``.
+
+    Returns
+    -------
+    numpy.ndarray, float32
+        ``(n_capas, 1, dim)`` o ``(1, dim)`` con ``keepdims=True``;
+        ``(n_capas, dim)`` o ``(dim,)`` con ``keepdims=False``. Se acumula en
+        float64 para no perder precisión con secuencias largas.
+
+    Raises
+    ------
+    ValueError
+        Si ``emb`` no es 2D/3D o no tiene frames.
+    """
+    if hasattr(emb, "detach"):                      # tensor de torch
+        emb = emb.detach().cpu().numpy()
+    emb = np.asarray(emb)
+    if emb.ndim not in (2, 3):
+        raise ValueError(
+            f"emb debe ser (n_capas, n_frames, dim) o (n_frames, dim); tiene forma {emb.shape}."
+        )
+    if emb.shape[-2] == 0:
+        raise ValueError("emb no tiene frames.")
+    return emb.mean(axis=-2, keepdims=keepdims, dtype=np.float64).astype(np.float32)
+
+
 def _nombre_corto(nombre):
     """Nombre del modelo sin organización ni carpetas: "facebook/wav2vec2-base" -> "wav2vec2-base"."""
     return Path(str(nombre).rstrip("/\\")).name
@@ -237,7 +277,7 @@ def extraer_embeddings(entrada, modelo, capas=None, pooling="media", carpeta_sal
             continue
 
         if pooling == "media":
-            emb = emb.mean(axis=1, keepdims=True)                     # (n_capas, 1, dim)
+            emb = media_temporal(emb)                                 # (n_capas, 1, dim)
         for k, i in enumerate(indices):
             vectores[i].append(emb[k])
         meta.append((Path(ruta).stem, ruta, emb.shape[1]))
