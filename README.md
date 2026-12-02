@@ -340,6 +340,31 @@ r = extraer_embeddings("audios_16k/", m, capas=-1, pooling=None,
 
 > Las pruebas de este módulo se saltan si no hay `torch` (el CI no lo instala).
 
+### `gita.modelos.autoencoder` — reducción de dimensión con un autoencoder
+
+Entrena internamente un autoencoder (X → encoder → Z → decoder → X̂, minimizando el MSE
+de reconstrucción, sin etiquetas) y devuelve el espacio latente Z. Recibe un array
+`(n_muestras, n_caracteristicas)` o un DataFrame (usa todas las columnas salvo `id`,
+`ruta`, `frame`, que se conservan en la salida). Dependencias:
+`pip install "gita-lab[autoencoder]"` (`torch`).
+
+```python
+from gita.modelos import entrenar_autoencoder, codificar
+
+r = entrenar_autoencoder(X_train, dim_latente=32)          # 768 -> 157 -> 32 -> 157 -> 768
+Z_train = r["latente"]                                     # (n, 32) o DataFrame id, ruta, z_0..z_31
+Z_test = codificar(r["autoencoder"], X_test)               # mismo espacio, mismo escalador
+r["historial"]                                             # pérdidas por época
+```
+
+| Función | Qué hace |
+|---|---|
+| `entrenar_autoencoder(X, dim_latente, capas_ocultas=None, estandarizar=True, epocas=500, paciencia=20, lr=1e-3, weight_decay=0.0, tam_lote=64, validacion=0.1, semilla=42, dispositivo=None)` | Estandariza X (`StandardScaler`), entrena con Adam y parada temprana sobre una fracción `validacion` de las filas, y se queda con los pesos de la mejor época. Encoder: ocultas con ReLU y latente lineal; decoder espejo. `capas_ocultas` por defecto: una capa con la media geométrica de la entrada y el latente; `[]` = lineal. Devuelve `{"latente", "autoencoder", "historial", "mejor_epoca", "error_reconstruccion"}` |
+| `codificar(autoencoder, X)` | Lleva datos nuevos al espacio latente con la red y el escalador del entrenamiento (en un DataFrame, alinea las columnas por nombre) |
+
+> Entrenar el autoencoder solo con los datos de entrenamiento y usar `codificar` para los
+> de prueba; entrenarlo con todos filtra información de prueba al entrenamiento.
+
 ## Estructura
 
 ```
