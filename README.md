@@ -315,15 +315,21 @@ WavLM...) congelados, independiente del clasificador que se use después. Depend
 `pip install "gita-lab[wav2vec]"` (`torch`, `transformers`).
 
 ```python
-from gita.audio.caracterizacion.wav2vec import cargar_modelo
+from gita.audio.caracterizacion.wav2vec import cargar_modelo, embeddings_senal
 
 m = cargar_modelo("facebook/wav2vec2-base-10k-voxpopuli-ft-en")   # GPU si hay
 m["n_capas"], m["dim"], m["fs"]                                     # (13, 768, 16000)
+
+import soundfile as sf
+senal, fs = sf.read("audio.wav")
+emb = embeddings_senal(senal, fs, m)            # (13, n_frames, 768), ~50 frames/s
+emb12 = embeddings_senal(senal, fs, m, capas=-1)  # (n_frames, 768), última capa
 ```
 
 | Función | Qué hace |
 |---|---|
 | `cargar_modelo(nombre, dispositivo=None)` | Carga desde Hugging Face o una carpeta local el backbone (`AutoModel`; de un checkpoint afinado para ASR descarta la cabeza CTC) y su `AutoFeatureExtractor`, en modo eval y sin gradientes. Devuelve `{"modelo", "extractor", "dispositivo", "nombre", "n_capas", "dim", "fs"}`; `n_capas` = 1 + capas Transformer |
+| `embeddings_senal(senal, fs, modelo, capas=None)` | Una señal en memoria → embeddings por frame. Convierte a mono y remuestrea a `modelo["fs"]` (la normalización la hace el extractor); una sola pasada calcula todas las capas. `capas`: None (todas), int (admite -1) o lista. Devuelve `float32` `(n_capas_pedidas, n_frames, dim)`, o `(n_frames, dim)` con un int |
 
 > Las pruebas de este módulo se saltan si no hay `torch` (el CI no lo instala).
 

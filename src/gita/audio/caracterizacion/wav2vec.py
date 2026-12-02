@@ -7,6 +7,10 @@ haga después con los embeddings (MLP, GMM, ...) va en otro módulo.
 Dependencias opcionales: pip install "gita-lab[wav2vec]"  (torch, transformers)
 """
 
+import numpy as np
+
+from ..preprocesamiento import a_mono, remuestrear
+
 
 def _importar_dependencias():
     """Importa torch y transformers solo cuando se necesitan."""
@@ -67,3 +71,78 @@ def cargar_modelo(nombre, dispositivo=None):
         "dim": modelo.config.hidden_size,
         "fs": extractor.sampling_rate,
     }
+
+
+def _indices_capas(capas, n_capas):
+    """Normaliza ``capas`` (None, int o lista) a una lista de índices válidos."""
+    if capas is None:
+        return list(range(n_capas))
+    unica = isinstance(capas, (int, np.integer))
+    indices = [int(capas)] if unica else [int(c) for c in capas]
+    if not indices:
+        raise ValueError("capas no puede estar vacía.")
+    fuera = [c for c in indices if not -n_capas <= c < n_capas]
+    if fuera:
+        raise ValueError(f"Capas fuera de rango {fuera}: el modelo tiene {n_capas} (0 a {n_capas - 1}).")
+    return [c % n_capas for c in indices]
+
+
+def embeddings_senal(senal, fs, modelo, capas=None):
+    """Pasa una señal por el modelo y devuelve sus embeddings por frame.
+
+    La señal se convierte a mono y se remuestrea a ``modelo["fs"]`` si hace
+    falta; la normalización de entrada la hace el extractor del modelo. Toda
+    la señal entra en una sola pasada (el modelo calcula todas las capas a la
+    vez, pedir menos capas no lo hace más rápido, solo ocupa menos memoria).
+
+    Parameters
+    ----------
+    senal : array (n,) o (n, canales)
+        Señal de audio, p. ej. la que devuelve ``soundfile.read``.
+    fs : int
+        Frecuencia de muestreo de ``senal`` (Hz).
+    modelo : dict
+        Lo que devuelve :func:`cargar_modelo`.
+    capas : None, int o lista de int
+        Capas a devolver: 0 es la entrada al Transformer (salida de la CNN
+        proyectada) y ``n_capas - 1`` la última capa Transformer. Admite
+        negativos (-1 = última). None: todas.
+
+    Returns
+    -------
+    numpy.ndarray, float32
+        Forma ``(n_capas_pedidas, n_frames, dim)``; con ``capas`` entero,
+        ``(n_frames, dim)``. Un frame cada 20 ms (unos 50 por segundo) en
+        wav2vec 2.0 / HuBERT / WavLM.
+
+    Raises
+    ------
+    ValueError
+        Señal vacía o demasiado corta para el modelo, o capas fuera de rango.
+    """
+    torch, _ = _importar_dependencias()
+    indices = _indices_capas(capas, modelo["n_capas"])
+
+    senal = remuestrear(a_mono(senal), fs, modelo["fs"])
+    if senal.size == 0:
+        raise ValueError("La señal está vacía.")
+
+    entradas = modelo["extractor"](
+        senal.astype(np.float32), sampling_rate=modelo["fs"], return_tensors="pt"
+    )
+    entradas = {k: v.to(modelo["dispositivo"]) for k, v in entradas.items()}
+
+    try:
+        with torch.no_grad():
+            salida = modelo["modelo"](**entradas, output_hidden_states=True)
+    except RuntimeError as e:
+        if "kernel size" in str(e) or "Kernel size" in str(e):
+            raise ValueError(
+                f"Señal demasiado corta para el modelo ({senal.size / modelo['fs'] * 1000:.0f} ms)."
+            ) from e
+        raise
+
+    ocultas = salida.hidden_states                     # n_capas x (1, n_frames, dim)
+    emb = torch.stack([ocultas[i][0] for i in indices])  # (n_pedidas, n_frames, dim)
+    emb = emb.float().cpu().numpy()
+    return emb[0] if isinstance(capas, (int, np.integer)) else emb

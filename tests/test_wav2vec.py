@@ -5,7 +5,9 @@ import pytest
 torch = pytest.importorskip("torch")
 transformers = pytest.importorskip("transformers")
 
-from gita.audio.caracterizacion.wav2vec import cargar_modelo
+import numpy as np
+
+from gita.audio.caracterizacion.wav2vec import cargar_modelo, embeddings_senal
 
 
 def _config():
@@ -43,3 +45,57 @@ def test_sin_torch_error_claro(monkeypatch):
     monkeypatch.setitem(sys.modules, "torch", None)
     with pytest.raises(ImportError, match="gita-lab\\[wav2vec\\]"):
         cargar_modelo("cualquiera")
+
+
+# --- embeddings_senal ---------------------------------------------------------
+
+@pytest.fixture
+def modelo(modelo_local):
+    return cargar_modelo(str(modelo_local), dispositivo="cpu")
+
+
+def _ruido(segundos, fs=16000, canales=None, semilla=0):
+    rng = np.random.default_rng(semilla)
+    forma = (int(segundos * fs),) if canales is None else (int(segundos * fs), canales)
+    return rng.standard_normal(forma) * 0.1
+
+
+def test_forma_todas_las_capas(modelo):
+    emb = embeddings_senal(_ruido(1.0), 16000, modelo)
+    # CNN diminuta del test: kernels (10, 3), strides (5, 2)
+    n_frames = ((16000 - 10) // 5 + 1 - 3) // 2 + 1
+    assert emb.shape == (3, n_frames, 16)
+    assert emb.dtype == np.float32
+
+
+def test_coincide_con_el_modelo_directo(modelo):
+    x = _ruido(0.5)
+    emb = embeddings_senal(x, 16000, modelo)
+    entradas = modelo["extractor"](x.astype(np.float32), sampling_rate=16000, return_tensors="pt")
+    with torch.no_grad():
+        ocultas = modelo["modelo"](**entradas, output_hidden_states=True).hidden_states
+    for i in range(3):
+        np.testing.assert_allclose(emb[i], ocultas[i][0].numpy(), atol=1e-5)
+
+
+def test_seleccion_de_capas(modelo):
+    x = _ruido(0.5)
+    todas = embeddings_senal(x, 16000, modelo)
+    np.testing.assert_array_equal(embeddings_senal(x, 16000, modelo, capas=-1), todas[2])
+    np.testing.assert_array_equal(embeddings_senal(x, 16000, modelo, capas=[0, 2]), todas[[0, 2]])
+    with pytest.raises(ValueError, match="fuera de rango"):
+        embeddings_senal(x, 16000, modelo, capas=3)
+
+
+def test_estereo_y_remuestreo(modelo):
+    x8k = _ruido(1.0, fs=8000, canales=2)
+    emb = embeddings_senal(x8k, 8000, modelo, capas=0)
+    ref = embeddings_senal(_ruido(1.0), 16000, modelo, capas=0)
+    assert emb.shape == ref.shape   # 1 s a 8 kHz -> 1 s a 16 kHz: mismos frames
+
+
+def test_senal_vacia_o_muy_corta(modelo):
+    with pytest.raises(ValueError, match="vacía"):
+        embeddings_senal(np.array([]), 16000, modelo)
+    with pytest.raises(ValueError, match="corta"):
+        embeddings_senal(np.zeros(5), 16000, modelo)
