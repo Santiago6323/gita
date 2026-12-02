@@ -344,8 +344,9 @@ r = extraer_embeddings("audios_16k/", m, capas=-1, pooling=None,
 
 Entrena internamente un autoencoder (X → encoder → Z → decoder → X̂, minimizando el MSE
 de reconstrucción, sin etiquetas) y devuelve el espacio latente Z. Recibe un array
-`(n_muestras, n_caracteristicas)` o un DataFrame (usa todas las columnas salvo `id`,
-`ruta`, `frame`, que se conservan en la salida). Dependencias:
+`(n_muestras, n_caracteristicas)`, un DataFrame (usa todas las columnas salvo `id`,
+`ruta`, `frame`, que se conservan en la salida) o un dict `{capa: matriz}`, con el que
+entrena un autoencoder independiente por capa y devuelve todo por capa. Dependencias:
 `pip install "gita-lab[autoencoder]"` (`torch`).
 
 ```python
@@ -355,6 +356,11 @@ r = entrenar_autoencoder(X_train, dim_latente=32)          # 768 -> 157 -> 32 ->
 Z_train = r["latente"]                                     # (n, 32) o DataFrame id, ruta, z_0..z_31
 Z_test = codificar(r["autoencoder"], X_test)               # mismo espacio, mismo escalador
 r["historial"]                                             # pérdidas por época
+
+# Un autoencoder por capa: pasar el dict de capas (p. ej. de extraer_embeddings)
+r = entrenar_autoencoder(emb["embeddings"], dim_latente=32)  # {"capa_0": df, ..., "capa_12": df}
+r["latente"]["capa_12"]                                    # espacio latente de la capa 12
+Z_test = codificar(r["autoencoder"], emb_test["embeddings"])  # dict por capa
 ```
 
 | Función | Qué hace |

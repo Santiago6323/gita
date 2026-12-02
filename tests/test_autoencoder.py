@@ -76,3 +76,22 @@ def test_errores():
         entrenar_autoencoder(X_nan, 2, verbose=False)
     with pytest.raises(ValueError, match="2D"):
         entrenar_autoencoder(np.zeros(10), 2, verbose=False)
+
+
+def test_un_autoencoder_por_capa():
+    capas = {f"capa_{i}": _datos(n=60, semilla=i) for i in range(3)}
+    r = entrenar_autoencoder(capas, 2, epocas=10, dispositivo="cpu", verbose=False)
+    assert set(r) == {"latente", "autoencoder", "historial", "mejor_epoca", "error_reconstruccion"}
+    assert list(r["latente"]) == ["capa_0", "capa_1", "capa_2"]
+    assert all(z.shape == (60, 2) for z in r["latente"].values())
+    # cada capa tiene su propio autoencoder: igual a entrenarla sola
+    sola = entrenar_autoencoder(capas["capa_1"], 2, epocas=10, dispositivo="cpu", verbose=False)
+    np.testing.assert_array_equal(r["latente"]["capa_1"], sola["latente"])
+
+    Z = codificar(r["autoencoder"], capas)
+    for k in capas:
+        np.testing.assert_allclose(Z[k], r["latente"][k], atol=1e-6)
+    with pytest.raises(ValueError, match="claves"):
+        codificar(r["autoencoder"], {"capa_0": capas["capa_0"]})
+    with pytest.raises(TypeError):
+        codificar(r["autoencoder"], capas["capa_0"])

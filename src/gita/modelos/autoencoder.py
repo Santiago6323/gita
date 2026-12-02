@@ -10,6 +10,9 @@ Para no filtrar información de prueba al entrenamiento: entrenar con los datos
 de entrenamiento (``entrenar_autoencoder``) y llevar los de prueba al mismo
 espacio latente con ``codificar``.
 
+Con un dict {capa: matriz} (p. ej. ``extraer_embeddings(...)["embeddings"]``)
+se entrena un autoencoder independiente por capa y todo se devuelve por capa.
+
 Dependencia opcional: pip install "gita-lab[autoencoder]"  (torch)
 """
 
@@ -84,10 +87,13 @@ def entrenar_autoencoder(X, dim_latente, capas_ocultas=None, estandarizar=True, 
 
     Parameters
     ----------
-    X : array (n_muestras, n_caracteristicas) o DataFrame
+    X : array (n_muestras, n_caracteristicas), DataFrame o dict {nombre: matriz}
         Matriz de características; la dimensión de entrada es su número de
         columnas. Con un DataFrame se usan todas las columnas salvo ``id``,
         ``ruta`` y ``frame``, que se conservan en la salida. Sin NaN.
+        Con un dict (p. ej. ``{"capa_0": df, ..., "capa_12": df}``) se entrena
+        un autoencoder independiente por cada matriz, con los mismos
+        parámetros, y cada valor del resultado es un dict con las mismas claves.
     dim_latente : int
         Dimensión del espacio latente (menor que la de entrada).
     capas_ocultas : list de int, opcional
@@ -129,7 +135,24 @@ def entrenar_autoencoder(X, dim_latente, capas_ocultas=None, estandarizar=True, 
         ``perdida_validacion`` (MSE en el espacio estandarizado).
         ``"mejor_epoca"``, ``"error_reconstruccion"``: época elegida y su MSE
         de validación (de entrenamiento si ``validacion=0``).
+        Con un dict en X: ``{"latente": {nombre: Z}, "autoencoder": {nombre: ...},
+        ...}``.
     """
+    if isinstance(X, dict):
+        if not X:
+            raise ValueError("X está vacío.")
+        parametros = dict(capas_ocultas=capas_ocultas, estandarizar=estandarizar, epocas=epocas,
+                          paciencia=paciencia, lr=lr, weight_decay=weight_decay,
+                          tam_lote=tam_lote, validacion=validacion, semilla=semilla,
+                          dispositivo=dispositivo, verbose=verbose)
+        por_capa = {}
+        for nombre, matriz in X.items():
+            if verbose:
+                print(f"--- {nombre} ---")
+            por_capa[nombre] = entrenar_autoencoder(matriz, dim_latente, **parametros)
+        claves = ("latente", "autoencoder", "historial", "mejor_epoca", "error_reconstruccion")
+        return {k: {nombre: r[k] for nombre, r in por_capa.items()} for k in claves}
+
     torch = _importar_torch()
     matriz, meta, columnas = _separar(X)
     n, d = matriz.shape
@@ -229,16 +252,31 @@ def codificar(autoencoder, X):
     Parameters
     ----------
     autoencoder : dict
-        ``entrenar_autoencoder(...)["autoencoder"]``.
-    X : array o DataFrame
+        ``entrenar_autoencoder(...)["autoencoder"]``: un autoencoder, o un dict
+        {nombre: autoencoder} si se entrenó con un dict.
+    X : array, DataFrame o dict {nombre: matriz}
         Mismas características (y, en un DataFrame, mismos nombres de
         columna) que los datos de entrenamiento. Se estandariza con el
-        escalador del entrenamiento.
+        escalador del entrenamiento. Con autoencoders por capa, un dict con
+        las mismas claves.
 
     Returns
     -------
-    array ``(n_muestras, dim_latente)`` o DataFrame (metadatos + ``z_*``).
+    array ``(n_muestras, dim_latente)`` o DataFrame (metadatos + ``z_*``);
+    con autoencoders por capa, dict {nombre: Z}.
     """
+    if "red" not in autoencoder:                    # un autoencoder por capa
+        if not isinstance(X, dict):
+            raise TypeError("Con autoencoders por capa, X debe ser un dict {nombre: matriz}.")
+        faltan = set(autoencoder) - set(X)
+        sobran = set(X) - set(autoencoder)
+        if faltan or sobran:
+            raise ValueError(f"Las claves de X no coinciden con las de los autoencoders "
+                             f"(faltan {sorted(faltan)}, sobran {sorted(sobran)}).")
+        return {nombre: codificar(autoencoder[nombre], X[nombre]) for nombre in autoencoder}
+    if isinstance(X, dict):
+        raise TypeError("X es un dict pero el autoencoder es uno solo: pasa una matriz.")
+
     torch = _importar_torch()
     columnas = autoencoder["columnas"] if isinstance(X, pd.DataFrame) else None
     matriz, meta, cols = _separar(X, columnas)
