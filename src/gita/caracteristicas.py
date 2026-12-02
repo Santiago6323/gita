@@ -14,6 +14,7 @@ fila por frame). Cada DataFrame debe tener la columna "id".
 """
 
 import pickle
+import re
 from pathlib import Path
 
 import numpy as np
@@ -345,3 +346,166 @@ def obtener_clases(columna, patrones, regex=False, ignorar_mayusculas=False, sin
     for etiqueta in coincide.columns:
         clases[coincide[etiqueta]] = etiqueta
     return clases
+
+
+def extraer_parte(columna, separador, parte=-1):
+    """Divide cada valor por uno o varios separadores y devuelve una de las partes.
+
+    Ejemplos
+    --------
+    ``".../Preprocesados/AD/s01.wav"``, ``separador="/"``, ``parte=-2`` -> ``"AD"``
+    ``"s01-chunk3"``, ``separador="-"``, ``parte=0`` -> ``"s01"``
+    ``"AD_s01-3"``, ``separador=["_", "-"]``, ``parte=1`` -> ``"s01"``
+
+    Parameters
+    ----------
+    columna : pandas.Series o array-like
+    separador : str o lista de str
+        Uno o varios separadores literales (no regex). Con una lista se
+        divide por cualquiera de ellos.
+    parte : int
+        Índice de la parte a devolver (admite negativos, como en Python).
+
+    Returns
+    -------
+    pandas.Series
+        Mismo índice y nombre que ``columna``.
+
+    Raises
+    ------
+    ValueError
+        Si el separador está vacío o algún valor tiene menos partes de las
+        necesarias para ``parte``.
+    """
+    valores = columna if isinstance(columna, pd.Series) else pd.Series(columna)
+    valores = valores.astype(str)
+
+    seps = [separador] if isinstance(separador, str) else list(separador)
+    if not seps or any(s == "" for s in seps):
+        raise ValueError("separador no puede estar vacío.")
+    patron = "|".join(re.escape(s) for s in seps)
+
+    trozos = valores.map(lambda v: re.split(patron, v))
+    n = trozos.map(len)
+    cortos = valores[(n <= parte) if parte >= 0 else (n < -parte)]
+    if len(cortos):
+        raise ValueError(
+            f"{len(cortos)} valores no tienen la parte {parte} al dividir por {seps}: "
+            f"{list(cortos.head(5))}"
+        )
+    return trozos.map(lambda t: t[parte]).rename(valores.name)
+
+
+def separar_por_clase(caracteristicas, columna, patrones, separador=None, parte=-1,
+                      sujeto=None, etiquetas=None, verbose=True, **kwargs):
+    """Separa una o varias matrices de características por clase.
+
+    La clase de cada fila se obtiene con :func:`obtener_clases` a partir del
+    texto de ``columna`` (opcionalmente, solo de una parte del texto).
+
+    Parameters
+    ----------
+    caracteristicas : DataFrame, dict {dimension: DataFrame} o ruta a un .pkl
+        Con un dict, todas las dimensiones deben tener las mismas filas
+        (mismos valores de ``columna``) con la misma clase.
+    columna : str
+        Columna que contiene la palabra clave de la clase (p. ej. ``"ruta"``
+        o ``"id"``).
+    patrones : dict {clase: patron} o lista de str
+        Igual que en :func:`obtener_clases`. El orden define la etiqueta
+        numérica: la primera clase es 0, la segunda 1, ... (``["CTR", "AD"]``
+        -> CTR=0, AD=1). Se puede cambiar con ``etiquetas``.
+    separador : str o lista de str, opcional
+        Si se da, la clase se busca solo en ``extraer_parte(columna,
+        separador, parte)``. Evita coincidencias en otras partes del texto
+        (p. ej. ``"AD"`` dentro de ``"PREPROCESADOS"``).
+    parte : int
+        Parte usada cuando hay ``separador`` (por defecto la última).
+    sujeto : tuple (columna, separador, parte), opcional
+        Cómo extraer el ID del sujeto, p. ej. ``("id", "-", 0)``. Si se da,
+        se verifica que ningún sujeto quede en dos clases y se informa el
+        número de sujetos por clase.
+    etiquetas : dict {clase: int}, opcional
+        Etiqueta numérica de cada clase; reemplaza la del orden de ``patrones``.
+    verbose : bool
+        Si True, imprime el tamaño de cada clase.
+    **kwargs
+        Se pasan a :func:`obtener_clases` (``regex``, ``ignorar_mayusculas``,
+        ``sin_clase``). Con ``sin_clase="nan"`` las filas sin clase se
+        descartan.
+
+    Returns
+    -------
+    dict
+        Con un DataFrame: ``{clase: DataFrame}``.
+        Con un dict: ``{clase: {dimension: DataFrame}}``.
+        Cada DataFrame conserva sus columnas y agrega ``"clase"`` y ``"label"``.
+
+    Raises
+    ------
+    ValueError
+        Clases ambiguas o sin clase (ver :func:`obtener_clases`), sujetos en
+        más de una clase o dimensiones con filas/clases distintas entre sí.
+    """
+    if not isinstance(patrones, dict):
+        patrones = {p: p for p in patrones}
+    clases = list(patrones)
+
+    if etiquetas is None:
+        etiquetas = {c: i for i, c in enumerate(clases)}
+    faltan = set(clases) - set(etiquetas)
+    if faltan:
+        raise ValueError(f"etiquetas no define las clases: {sorted(map(str, faltan))}")
+
+    dims, era_df = _a_dict(caracteristicas)
+    if not dims:
+        raise ValueError("caracteristicas está vacío.")
+
+    salida = {c: {} for c in clases}
+    ref = None
+
+    for dim, df in dims.items():
+        if columna not in df.columns:
+            raise KeyError(f"[{dim}] no tiene la columna {columna!r}")
+        df = df.copy()
+
+        texto = df[columna] if separador is None else extraer_parte(df[columna], separador, parte)
+        df["clase"] = obtener_clases(texto, patrones, **kwargs)
+
+        sin = df["clase"].isna()
+        if sin.any():
+            if verbose:
+                print(f"[{dim}] {sin.sum()} filas sin clase descartadas")
+            df = df[~sin]
+
+        df["label"] = df["clase"].map(etiquetas).astype(int)
+
+        sujetos = None
+        if sujeto is not None:
+            col_s, sep_s, parte_s = sujeto
+            sujetos = extraer_parte(df[col_s], sep_s, parte_s)
+            n_clases = df.groupby(sujetos)["clase"].nunique()
+            mixtos = n_clases[n_clases > 1]
+            if len(mixtos):
+                raise ValueError(f"[{dim}] sujetos en más de una clase: {list(mixtos.index)}")
+
+        # Todas las dimensiones deben tener las mismas filas con la misma clase
+        clase_por_fila = df.set_index(columna)["clase"].sort_index()
+        if ref is None:
+            ref, dim_ref = clase_por_fila, dim
+        elif not clase_por_fila.equals(ref):
+            raise ValueError(f"[{dim}] filas/clases distintas a las de [{dim_ref}]")
+
+        for c in clases:
+            salida[c][dim] = df[df["clase"] == c].reset_index(drop=True)
+
+        if verbose:
+            resumen = []
+            for c in clases:
+                txt = f"{c}: {salida[c][dim].shape}"
+                if sujetos is not None:
+                    txt += f" ({sujetos[df['clase'] == c].nunique()} sujetos)"
+                resumen.append(txt)
+            print(("" if era_df else f"{dim:13s} ") + " | ".join(resumen))
+
+    return {c: _restaurar(salida[c], era_df) for c in clases}
