@@ -308,6 +308,25 @@ distancia_mahalanobis_gmm(gmm_a, gmm_ref)
 > (las gaussianas colapsan sobre puntos o columnas casi constantes): limita `m_valores`,
 > sube `reg_covar` o reduce la dimensión.
 
+### `gita.audio.caracterizacion.wav2vec` — embeddings autosupervisados (en construcción)
+
+Extracción de embeddings con modelos autosupervisados de voz (wav2vec 2.0, HuBERT,
+WavLM...) congelados, independiente del clasificador que se use después. Dependencias:
+`pip install "gita-lab[wav2vec]"` (`torch`, `transformers`).
+
+```python
+from gita.audio.caracterizacion.wav2vec import cargar_modelo
+
+m = cargar_modelo("facebook/wav2vec2-base-10k-voxpopuli-ft-en")   # GPU si hay
+m["n_capas"], m["dim"], m["fs"]                                     # (13, 768, 16000)
+```
+
+| Función | Qué hace |
+|---|---|
+| `cargar_modelo(nombre, dispositivo=None)` | Carga desde Hugging Face o una carpeta local el backbone (`AutoModel`; de un checkpoint afinado para ASR descarta la cabeza CTC) y su `AutoFeatureExtractor`, en modo eval y sin gradientes. Devuelve `{"modelo", "extractor", "dispositivo", "nombre", "n_capas", "dim", "fs"}`; `n_capas` = 1 + capas Transformer |
+
+> Las pruebas de este módulo se saltan si no hay `torch` (el CI no lo instala).
+
 ## Estructura
 
 ```

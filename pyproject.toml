@@ -21,6 +21,7 @@ dependencies = [
 [project.optional-dependencies]
 graficas = ["matplotlib"]  # gita.estadisticas: diagrama de cajas (boxplot=True); gita.modelos: curva AIC/BIC
 excel = ["openpyxl"]       # gita.estadisticas: leer metadatos desde .xlsx
+wav2vec = ["torch", "transformers"]  # gita.audio.caracterizacion.wav2vec: embeddings de modelos autosupervisados
 dev = ["pytest", "matplotlib", "openpyxl"]
 
 [tool.setuptools.packages.find]
