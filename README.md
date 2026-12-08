@@ -308,6 +308,38 @@ distancia_mahalanobis_gmm(gmm_a, gmm_ref)
 > (las gaussianas colapsan sobre puntos o columnas casi constantes): limita `m_valores`,
 > sube `reg_covar` o reduce la dimensión.
 
+### `gita.metricas` — AUC con intervalo de confianza
+
+Evalúa qué tan bien un puntaje (distancia, log-verosimilitud, probabilidad de un
+clasificador...) separa dos clases. Necesita un puntaje por participante y su clase.
+Sin dependencias extra.
+
+AUC = P(puntaje de un positivo > puntaje de un negativo), los empates cuentan 1/2
+(igual a `sklearn.metrics.roc_auc_score`). 0.5 = azar, 1 = los positivos siempre tienen
+el puntaje más alto, 0 = siempre el más bajo. El intervalo de confianza es por bootstrap
+estratificado (cada clase se remuestrea por separado, conservando su tamaño).
+
+```python
+from gita.metricas import auc, auc_por_grupo
+
+r = auc(y, puntaje, positiva="DCL")              # arrays
+print(r["auc"], r["ic_inf"], r["ic_sup"], r["sentido"])
+
+# Una fila por participante; un AUC por dimensión, tarea y puntaje
+tabla = auc_por_grupo(por_participante, ["bhattacharyya", "mahalanobis"],
+                      positiva="DCL", grupos=["dimension", "tarea"])
+tabla.to_csv("auc.csv", index=False)
+```
+
+| Función | Qué hace |
+|---|---|
+| `auc(y, puntaje, positiva=1, n_bootstrap=1000, alfa=0.05, random_state=0)` | AUC de `puntaje` para la clase `positiva` frente al resto; devuelve un dict con `auc`, `ic_inf`, `ic_sup`, `n_positiva`, `n_negativa` y `sentido` (`"<positiva> mayor"` o `"<positiva> menor"`). Ignora los NaN; si una clase queda vacía, el AUC es NaN |
+| `auc_por_grupo(df, puntajes, positiva, grupos=None, clase="clase", n_bootstrap=1000, alfa=0.05, random_state=0)` | `auc` para cada combinación de `grupos` y cada columna de `puntajes`; devuelve un DataFrame con una fila por grupo y puntaje |
+
+> Si `[ic_inf, ic_sup]` contiene 0.5, la separación no se distingue del azar. No
+> inviertas el AUC después de ver el resultado (reportar 1 − AUC cuando sale < 0.5):
+> infla la separación. `sentido` indica hacia dónde va cada caso.
+
 ## Estructura
 
 ```
